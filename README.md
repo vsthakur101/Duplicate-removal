@@ -14,7 +14,7 @@ python -m pip install '.[mac,media]'
 
 Use `'.[mac]'` if you only need exact matching and cleanup. A read-only exact
 scan can run from this checkout without installing dependencies via
-`python3 -m dupes scan ~/Downloads`.
+`python3 -m dupes scan ~/Downloads --report-only`.
 
 ## Guided menu
 
@@ -41,6 +41,13 @@ dupes apply cleanup.json
 dupes restore
 dupes restore ID_FROM_THE_LIST
 ```
+
+A normal `scan` shows how many extra copies it found. In an interactive
+terminal it asks once whether to move the eligible extras from all groups
+to Trash. It keeps the first copy by sorted path, with protected copies
+taking precedence. Use `review` to choose individual keepers. Use
+`--report-only` to skip the prompt, `--details` to see file paths and the
+cleanup plan, or `--json` for scripts.
 
 Review displays the proposed keeper and the full paths to be moved. Choose a
 number, reveal a file with `r NUMBER`, skip with `s`, or stop with `q`.
@@ -189,3 +196,52 @@ lengths. APFS clones, snapshots, and filesystem metadata can make these
 figures differ from Finder's volume usage. Permission errors mark results
 partial and return a nonzero exit status. A scan reads filesystem metadata
 without hashing contents or modifying files. Press Ctrl-C to stop a scan.
+
+## Group files by size and review a whole category
+
+```sh
+dupes sizes ~/Downloads
+dupes sizes ~/Downloads --review
+dupes sizes ~/Downloads --trash 400MB
+dupes sizes ~/Downloads --bucket-size 50MB --json
+```
+
+Choose **File size categories** from the guided menu or use `--review` to
+highlight a range and open its file list. The scan lists populated 100 MB
+ranges by default, with a file count and combined logical size for each.
+Ranges include the lower bound and exclude the upper bound. A file of
+exactly 500 MB goes in the 500–600 MB range. The scan is recursive by
+default and supports the usual include, exclude, and file type filters.
+
+Open a range, type `all` to select its eligible files in one step, or
+type `except 1,2` to leave specific listed files in place. Confirm once
+to move the selection to macOS Trash. File size selection applies even
+to unique files. The command revalidates each file before moving it,
+skips changed and protected files, and records successful moves for
+`dupes restore`. `--trash` takes the lower bound of the range and opens
+the same interactive preview and confirmation.
+
+## Organize videos into size folders
+
+Choose **Organize videos by size** from the guided menu, or run
+`dupes sizes ~/Downloads --organize-videos`. Preview the counts, then
+confirm once to move videos into `Videos by size` inside the scanned folder.
+It creates only populated ranges, skips previously organized videos, and
+adds a numbered suffix when a filename is already taken. Other file types
+stay in place. Use `--bucket-size 50MB` to change the range width.
+
+## Transfer files or folders to another drive
+
+```sh
+dupes transfer ~/Downloads/video.mp4 /Volumes/MAC-COMP --dry-run
+dupes transfer ~/Downloads/video.mp4 /Volumes/MAC-COMP
+dupes transfer ~/Downloads/Exports /Volumes/MAC-COMP
+```
+
+The destination must already exist. After confirmation, a cross-drive
+transfer verifies the copied file bytes and resource fork before removing
+the original. A single-file name collision gets a numbered suffix. A
+folder transfer preserves relative paths and empty folders and requires
+an unused destination folder name. It stops on error, leaving any
+completed moves and untransferred originals where they are. The dry-run
+command previews the transfer without creating files or folders.

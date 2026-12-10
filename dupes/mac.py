@@ -75,3 +75,14 @@ def restore_path(source, parent_fd, destination_name):
               os.fsencode(destination_name), rename_exclusive):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), destination_name)
+
+
+def copy_file_descriptors(source_fd, destination_fd):
+    """Copy file data and macOS metadata into an exclusively created destination."""
+    copyfile = LIB.fcopyfile
+    copyfile.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    copyfile.restype = ctypes.c_int
+    copyfile_all = 0x0000000F
+    if copyfile(source_fd, destination_fd, None, copyfile_all):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))

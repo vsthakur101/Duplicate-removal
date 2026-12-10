@@ -7,7 +7,7 @@ import textwrap
 from contextlib import suppress
 
 COMMANDS = [
-    ("scan", "Find exact duplicates", "Scan folders and show byte-identical files. Filter by type, extension, or size and optionally output JSON."),
+    ("scan", "Find exact duplicates", "Count extra copies and confirm automatic cleanup for all groups at once."),
     ("review", "Review exact duplicates", "Choose a copy to keep in each group. Confirm before moving other copies to Trash, or save your selections as a plan."),
     ("apply", "Open a saved cleanup plan", "Preview the files in a saved plan. Applying it requires confirmation before anything moves to Trash."),
     ("restore", "Restore a file from Trash", "List files moved by dupes or restore one by its action ID. Restore stops if the original path is occupied."),
@@ -18,11 +18,14 @@ COMMANDS = [
     ("folders", "Find duplicate folders", "Find folders with matching contents and structure, compare two folders, or review whole-folder cleanup."),
     ("storage", "Show duplicate storage", "Break down duplicate logical bytes and compare available disk space against a baseline."),
     ("space", "See what is taking up space", "Rank folders by disk usage. Scan one folder or the Mac startup disk without moving any files."),
-    ("quit", "Quit", "Close the menu."),
+    ("sizes", "File size categories", "Group files by size, then select and review a whole category for Trash."),
+    ("organize-videos", "Organize videos by size", "Preview size folders and move videos into them in one batch."),
+    ("transfer", "Transfer to another drive", "Move a file or folder to an existing destination, verifying copied data before source removal."),
+    (None, "Quit", "Close the menu."),
 ]
 
 
-def draw(screen, selected):
+def draw(screen, selected, choices, heading):
     height, width = screen.getmaxyx()
     screen.erase()
 
@@ -30,17 +33,17 @@ def draw(screen, selected):
         if row < height and col < width - 1:
             screen.addnstr(row, col, value, width - col - 1, style)
 
-    write(0, 0, "dupes", curses.A_BOLD)
+    write(0, 0, heading, curses.A_BOLD)
     write(1, 0, "↑/↓ to select · Enter to open · Esc or q to quit")
     # Scroll on short terminals and leave room for the current description.
-    visible = max(1, min(len(COMMANDS), height - 7))
-    first = min(max(0, selected - visible + 1), len(COMMANDS) - visible)
+    visible = max(1, min(len(choices), height - 7))
+    first = min(max(0, selected - visible + 1), len(choices) - visible)
     for index in range(first, first + visible):
-        command, title, _ = COMMANDS[index]
+        command, title, _ = choices[index]
         style = curses.A_REVERSE if selected == index else 0
         prefix = "›" if selected == index else " "
-        write(3 + index - first, 0, f"{prefix} {title} ({command})" if command != "quit" else f"{prefix} {title}", style)
-    description = COMMANDS[selected][2]
+        write(3 + index - first, 0, f"{prefix} {title} ({command})" if isinstance(command, str) else f"{prefix} {title}", style)
+    description = choices[selected][2]
     for offset, line in enumerate(textwrap.wrap(description, max(width - 3, 1))):
         write(4 + visible + offset, 2, line)
     screen.refresh()
@@ -66,7 +69,7 @@ def escape_sequence(screen):
         screen.timeout(-1)
 
 
-def menu(screen):
+def menu(screen, choices, heading):
     with suppress(curses.error):
         curses.curs_set(0)
     curses.set_escdelay(35)
@@ -77,7 +80,7 @@ def menu(screen):
     selected = 0
     try:
         while True:
-            first, visible = draw(screen, selected)
+            first, visible = draw(screen, selected, choices, heading)
             key = screen.getch()
             if key == 27:
                 sequence = escape_sequence(screen)
@@ -89,22 +92,22 @@ def menu(screen):
                             and button < 64):
                         selected = first + row - 3
                         if match[4] == "M" and (button & 35) == 0:
-                            return COMMANDS[selected][0]
+                            return choices[selected][0]
                     continue
                 if sequence == "A":
                     key = curses.KEY_UP
                 elif sequence == "B":
                     key = curses.KEY_DOWN
                 elif not sequence:
-                    return "quit"
+                    return None
             if key in (curses.KEY_UP, ord("k")):
-                selected = (selected - 1) % len(COMMANDS)
+                selected = (selected - 1) % len(choices)
             elif key in (curses.KEY_DOWN, ord("j")):
-                selected = (selected + 1) % len(COMMANDS)
+                selected = (selected + 1) % len(choices)
             elif key in (10, 13, curses.KEY_ENTER):
-                return COMMANDS[selected][0]
+                return choices[selected][0]
             elif key == ord("q"):
-                return "quit"
+                return None
     finally:
         if mouse:
             sys.stdout.write("\x1b[?1003l\x1b[?1006l")
@@ -149,17 +152,21 @@ def scan_settings(argv, command, kind):
             optional(argv, "--threshold", "Similarity threshold (0–1, or Enter for default):")
             if kind == "video":
                 optional(argv, "--duration-tolerance", "Video duration tolerance (0–1, or Enter for default):")
-        if (command in {"scan", "similar", "storage", "compare"}
+        if (command in {"similar", "storage", "compare"}
                 and "--review" not in argv and not any(a.startswith("--save-plan=") for a in argv)
                 and yes("Output JSON?")):
             argv.append("--json")
 
 
 def command_line(command):
-    if command == "quit":
+    if command is None:
         return []
     argv = [command]
     kind = None
+    if command == "transfer":
+        source = ask("Source file or folder (Enter to cancel):")
+        target = ask("Existing destination folder (Enter to cancel):") if source else ""
+        return argv + ["--", source, target] if target else []
     if command == "apply":
         path = ask("Saved plan path (Enter to cancel):")
         if not path:
@@ -176,6 +183,15 @@ def command_line(command):
         argv.append(kind)
     if command == "queue":
         optional(argv, "--session", "Session file (Enter for the default session):")
+    if command in {"sizes", "organize-videos"}:
+        root = ask("Folder to scan (Enter to cancel):")
+        if not root:
+            return []
+        argv = ["sizes", "--organize-videos" if command == "organize-videos" else "--review"]
+        optional(argv, "--bucket-size", "Category width (Enter for 100 MB):")
+        if yes("Include hidden files and folders?"):
+            argv.append("--include-hidden")
+        return argv + ["--", root]
     if command == "space":
         whole = yes("Scan the whole Mac startup disk?")
         root = "" if whole else ask("Folder to scan (Enter for current folder):")
@@ -232,18 +248,20 @@ def command_line(command):
     return argv + ["--", *directories]
 
 
-def launch():
+def select(choices, heading):
     try:
-        command = curses.wrapper(menu)
+        return curses.wrapper(menu, choices, heading)
     except curses.error:
-        # Minimal terminals can still use a numbered menu.
-        for index, (command, title, detail) in enumerate(COMMANDS, 1):
-            print(f"{index}. {title} ({command})\n   {detail}")
+        print(heading)
+        for index, (_, title, detail) in enumerate(choices, 1):
+            print(f"{index}. {title}\n   {detail}")
         while True:
-            choice = ask("Choose a command number (Enter to quit):")
+            choice = ask("Choose a number (Enter to quit):")
             if not choice:
-                return []
-            if choice in {str(index) for index in range(1, len(COMMANDS) + 1)}:
-                command = COMMANDS[int(choice) - 1][0]
-                break
-    return command_line(command)
+                return None
+            if choice in {str(index) for index in range(1, len(choices) + 1)}:
+                return choices[int(choice) - 1][0]
+
+
+def launch():
+    return command_line(select(COMMANDS, "dupes"))

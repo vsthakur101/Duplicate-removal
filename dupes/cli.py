@@ -8,9 +8,9 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
-from . import actions, advanced, media, space
+from . import actions, advanced, media, sizes, space, transfer
 from .fingerprints import Progress, cache
-from .queue import RULES
+from .queue import RULES, Queue
 from .scan import TYPES, discover, exact, removable_count, same_or_below
 
 
@@ -67,12 +67,12 @@ def space_depth(value):
     return None if value.casefold() == "all" else nonnegative(value)
 
 
-def filters(parser, directories="+"):
+def filters(parser, directories="+", *, fingerprint=True):
     if directories is None:
         parser.add_argument("directories", metavar="DIR", nargs=1)
     else:
         parser.add_argument("directories", metavar="DIR", nargs=directories)
-    scan_controls(parser)
+    (scan_controls if fingerprint else progress_control)(parser)
     parser.add_argument("--no-recursive", dest="recursive", action="store_false",
                         help="only examine direct children")
     parser.add_argument("--include-hidden", action="store_true", help="include dotfiles")
@@ -89,8 +89,10 @@ def parser():
                                       epilog="Run dupes without arguments in a terminal for the guided menu.")
     command.add_argument("--version", action="version", version="dupes 0.1.0")
     commands = command.add_subparsers(dest="command", required=True)
-    scan = commands.add_parser("scan", help="report exact duplicates without moving files")
+    scan = commands.add_parser("scan", help="summarize exact duplicates and offer cleanup")
     filters(scan)
+    scan.add_argument("--report-only", action="store_true", help="show the report without a cleanup prompt")
+    scan.add_argument("--details", action="store_true", help="show the matching file paths")
     review = commands.add_parser("review", help="choose exact copies to Trash")
     filters(review)
     review.add_argument("--prefer-dir", action="append", default=[], metavar="DIR",
@@ -148,10 +150,24 @@ def parser():
     usage.add_argument("--logical", action="store_true", help="rank by logical file bytes")
     usage.add_argument("--json", action="store_true", help="emit a machine-readable report")
     progress_control(usage)
+    categories = commands.add_parser("sizes", help="group files by size and review a category for Trash")
+    filters(categories, None, fingerprint=False)
+    categories.add_argument("--bucket-size", type=byte_size, default=sizes.DEFAULT_WIDTH,
+                            metavar="SIZE", help="width of each size range (default: 100 MB)")
+    selection = categories.add_mutually_exclusive_group()
+    selection.add_argument("--review", action="store_true", help="select a category in the guided menu")
+    selection.add_argument("--organize-videos", action="store_true",
+                           help="move videos into size folders after confirmation")
+    selection.add_argument("--trash", type=byte_size, metavar="LOWER",
+                           help="review one category by its lower bound, such as 400MB")
+    mover = commands.add_parser("transfer", help="move a file or folder to another location")
+    mover.add_argument("source", metavar="SOURCE")
+    mover.add_argument("destination", metavar="DESTINATION_DIR")
+    mover.add_argument("--dry-run", action="store_true", help="preview without making changes")
     return command
 
 
-def report_exact(groups, links, files, skipped, warnings, as_json):
+def report_exact(groups, links, files, skipped, warnings, as_json, *, details=False):
     reclaim = sum(removable_count(g) * g[0].size for g in groups)
     if as_json:
         print(json.dumps({"version": 1, "kind": "exact", "complete": not warnings,
@@ -161,14 +177,17 @@ def report_exact(groups, links, files, skipped, warnings, as_json):
                                      for g in groups],
                           "hard_links": links, "skipped": dict(skipped), "warnings": warnings}, indent=2))
         return
-    for group in groups:
-        print(f"\n{len(group)} exact copies · {group[0].size:,} bytes each")
-        for file in group:
-            print(f"  {file.path!r}")
-    for paths in links:
-        print("Hard-linked file: " + ", ".join(repr(path) for path in paths))
-    print(f"\n{len(files):,} eligible files · {len(groups):,} duplicate groups · "
-          f"{reclaim:,} duplicate logical bytes")
+    if details:
+        for group in groups:
+            print(f"\n{len(group)} exact copies · {group[0].size:,} bytes each")
+            for file in group:
+                print(f"  {file.path!r}")
+        for paths in links:
+            print("Hard-linked file: " + ", ".join(repr(path) for path in paths))
+    copies = sum(removable_count(group) for group in groups)
+    copy_label = "copy" if copies == 1 else "copies"
+    group_label = "group" if len(groups) == 1 else "groups"
+    print(f"Found {copies:,} extra {copy_label} across {len(groups):,} duplicate {group_label}.")
 
 
 def review(args, groups):
@@ -211,6 +230,41 @@ def scan_messages(warnings, skipped):
         print("Results are partial.", file=sys.stderr)
 
 
+def auto_cleanup(groups, details):
+    plan = []
+    for keeper, candidates in Queue(groups, [], "path", batch=True).plan():
+        try:
+            actions.safe_path(keeper, keeper=True)
+        except OSError as error:
+            print(f"Skipping group with unavailable keeper {keeper.path!r}: {error}", file=sys.stderr)
+        else:
+            plan.append((keeper, candidates))
+    if not plan:
+        if groups:
+            print("No extra copies are eligible for automatic cleanup.")
+        return 0
+    copies = sum(len(candidates) for _, candidates in plan)
+    if details:
+        actions.show(plan)
+    print("Automatic cleanup keeps the first copy by sorted path. Protected copies stay in place.")
+    if not actions.confirm(f"Move {copies:,} extra files from {len(plan):,} groups to Trash?"):
+        return 0
+    moved, failed = actions.execute(plan, show_moves=details)
+    print(f"{moved:,} moved to Trash · {failed:,} skipped or failed")
+    return int(bool(failed))
+
+
+def parse_filters(args):
+    if args.type:
+        args.type = [kind.strip().lower() for kind in args.type.split(",")]
+        if any(kind not in TYPES for kind in args.type):
+            raise ValueError("--type accepts image, video, and document")
+    if args.ext:
+        args.ext = [ext.strip().lower().lstrip(".") for ext in args.ext.split(",")]
+        if not all(args.ext):
+            raise ValueError("--ext requires at least one nonempty extension")
+
+
 def run_scan(args, fingerprint, progress):
     if args.command == "restore":
         return actions.restore(args.id)
@@ -236,14 +290,7 @@ def run_scan(args, fingerprint, progress):
             actions.require_terminal()
         return advanced.folder_run(args, fingerprint, progress)
 
-    if args.type:
-        args.type = [kind.strip().lower() for kind in args.type.split(",")]
-        if any(kind not in TYPES for kind in args.type):
-            raise ValueError("--type accepts image, video, and document")
-    if args.ext:
-        args.ext = [ext.strip().lower().lstrip(".") for ext in args.ext.split(",")]
-        if not all(args.ext):
-            raise ValueError("--ext requires at least one nonempty extension")
+    parse_filters(args)
     if args.command == "review":
         if args.json:
             raise ValueError("Use scan for JSON output")
@@ -302,10 +349,13 @@ def run_scan(args, fingerprint, progress):
             scan_messages(warnings, skipped)
             return advanced.batch_run(args, groups) or int(bool(warnings))
         if args.command == "scan":
-            report_exact(groups, links, files, skipped, warnings, args.json)
+            report_exact(groups, links, files, skipped, warnings, args.json, details=args.details)
 
     if not args.json:
         scan_messages(warnings, skipped)
+    if (args.command == "scan" and not (args.json or args.report_only)
+            and sys.stdin.isatty() and sys.stdout.isatty()):
+        return auto_cleanup(groups, args.details) or int(bool(warnings))
     if args.command == "review" and groups:
         return review(args, groups) or int(bool(warnings))
     if args.command == "review":
@@ -314,6 +364,11 @@ def run_scan(args, fingerprint, progress):
 
 
 def run(args):
+    if args.command == "transfer":
+        return transfer.run(args)
+    if args.command == "sizes":
+        parse_filters(args)
+        return sizes.run(args)
     if args.command == "space":
         return space.run(args)
     if args.command in {"apply", "restore"}:

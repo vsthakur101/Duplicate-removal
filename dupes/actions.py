@@ -99,7 +99,7 @@ def directory_signature(info):
     return [info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns]
 
 
-def execute(actions, *, verify=verify_files, directories=False):
+def execute(actions, *, verify=verify_files, directories=False, show_moves=True):
     trash = trash_backend()
     moved = failed = 0
     with history() as log:
@@ -117,7 +117,8 @@ def execute(actions, *, verify=verify_files, directories=False):
                     print(f"Skipped or failed {candidate.path!r}: {error}", file=sys.stderr)
                     continue
                 moved += 1
-                print(f"Moved to Trash {candidate.path!r}")
+                if show_moves:
+                    print(f"Moved to Trash {candidate.path!r}")
                 try:
                     signature = None
                     if destination:
